@@ -181,11 +181,13 @@ export class NewsletterAgent {
       // 48h window so videos have time to accumulate views; still "of the day"
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
-      // 3 parallel searches to maximize candidate pool across AI topic areas
+      // 5 parallel searches covering broad AI topic areas
       const queries = [
-        "AI ChatGPT Claude Gemini news 2026",
-        "artificial intelligence tutorial how to",
-        "AI agent automation workflow tools",
+        "AI news today ChatGPT Claude Gemini OpenAI Anthropic",
+        "AI agent automation workflow tools MCP",
+        "artificial intelligence tutorial beginner how to build",
+        "large language model LLM breakthrough research",
+        "AI startup funding enterprise machine learning",
       ];
 
       type SearchItem = { id: { videoId: string } };
@@ -194,11 +196,12 @@ export class NewsletterAgent {
           const params = new URLSearchParams({
             q,
             type: "video",
-            order: "viewCount",
+            order: "relevance",
             publishedAfter: since,
             part: "snippet",
             maxResults: "10",
             relevanceLanguage: "en",
+            regionCode: "US",
             key: apiKey,
           });
           const res = await fetch(
@@ -224,10 +227,10 @@ export class NewsletterAgent {
 
       if (allVideoIds.length === 0) return [];
 
-      // Step 2: Get real statistics for all candidates in one API call
+      // Step 2: Get statistics + duration for all candidates in one API call
       const statsParams = new URLSearchParams({
         id: allVideoIds.join(","),
-        part: "statistics,snippet",
+        part: "statistics,snippet,contentDetails",
         key: apiKey,
       });
 
@@ -243,19 +246,36 @@ export class NewsletterAgent {
             publishedAt: string;
             description: string;
           };
-          statistics: { viewCount?: string };
+          contentDetails: { duration: string };
+          statistics: { viewCount?: string; likeCount?: string };
         }[];
       };
 
       if (!statsData.items?.length) return [];
 
-      // Sort by actual view count, take top 5
+      // Filter out Shorts (< 60s), then rank by engagement score
+      // (like-to-view ratio weighted by log of views)
       const sorted = statsData.items
-        .filter((v) => v.statistics.viewCount)
-        .sort(
-          (a, b) =>
-            Number(b.statistics.viewCount) - Number(a.statistics.viewCount)
-        )
+        .filter((v) => {
+          if (!v.statistics.viewCount) return false;
+          // Parse ISO 8601 duration (PT45S, PT3M12S, PT1H2M, etc.)
+          const dur = v.contentDetails.duration;
+          const h = dur.match(/(\d+)H/)?.[1] ?? "0";
+          const m = dur.match(/(\d+)M/)?.[1] ?? "0";
+          const s = dur.match(/(\d+)S/)?.[1] ?? "0";
+          const totalSeconds = +h * 3600 + +m * 60 + +s;
+          return totalSeconds >= 60;
+        })
+        .map((v) => {
+          const views = Number(v.statistics.viewCount);
+          const likes = Number(v.statistics.likeCount ?? 0);
+          // Engagement ratio boosted by log(views) so well-viewed videos
+          // with strong engagement outrank low-view outliers
+          const ratio = views > 0 ? likes / views : 0;
+          const score = ratio * Math.log10(Math.max(views, 1));
+          return { ...v, _score: score };
+        })
+        .sort((a, b) => b._score - a._score)
         .slice(0, 5);
 
       process.stdout.write(
